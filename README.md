@@ -1,7 +1,8 @@
-# CaveSpriteWorkbench
+# CaveSprite Workbench
+
 A CavemanAI-branded desktop tool for generating animated UI sprite sheets for
 audio plugins and game/app interfaces — rotating knobs, LED level meters,
-latching buttons, toggles/switches, glowing preamp tubes, and analog VU
+on/off indicator lamps, latching buttons, toggles/switches, glowing preamp tubes, and analog VU
 meters — all from one app.
 
 Every engine renders real, exportable PNG filmstrips (one sprite sheet per
@@ -58,15 +59,16 @@ python3 CaveSpriteWorkbench.py
 
 ## What's Inside
 
-A persistent control gutter sits on the left (~20% of the window width) with
+A persistent control gutter sits on the left (~35% of the window width) with
 the CaveSprite logo pinned at the top; its contents swap to match whichever
-tab is selected on the right. The six tabs are:
+tab is selected on the right. The tabs are:
 
 | Tab | What it generates |
 |---|---|
 | **Knob Engine** | Rotating knob filmstrips — continuous sweep or fixed 3–7 position "step" knobs |
 | **Dial Scale Designer** | The printed tick/label ring that surrounds a knob — major/sub ticks, per-tick labels, background track, highlight zone |
 | **LED Meter Engine** | Blended LED level-meter filmstrips — Vertical, Horizontal, or Arc (half-circle) layouts |
+| **LED Indicator Engine** | Two-frame on/off (signal / no signal) lamp in any color — circle, rectangle, rounded rectangle, or triangle; live preview, no Render step |
 | **Button Latching Engine** | Press/latch animations for illuminated pushbuttons |
 | **Switch & Toggle Builder** | Two-state or multi-frame toggle/selector switch filmstrips |
 | **Preamp Tube Engine** | Glowing vacuum-tube filmstrips driven by a gain/drive curve |
