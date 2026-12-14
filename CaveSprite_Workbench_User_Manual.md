@@ -12,7 +12,7 @@ switches, preamp tubes, and VU meters.
 
 The window is split into two areas:
 
-- **Left — Control Gutter (~20% of the window width).** The CaveSprite logo
+- **Left — Control Gutter (~35% of the window width).** The CaveSprite logo
   is pinned at the top. Everything below it is that tab's controls — the
   content swaps automatically when you click a different tab on the right.
 - **Right — Workspace.** Six tabs, one per engine. Each tab's workspace has
@@ -216,7 +216,44 @@ true look at your specific settings).
 
 ---
 
-## 5. Button Latching Engine
+## 5. LED Indicator Engine
+
+Generates a simple **two-frame lamp sprite** — frame 0 is **OFF** (no signal),
+frame 1 is **ON** (signal) — in any color you like. Use it for power lamps,
+clip/peak lights, signal-present indicators, and similar status LEDs. (For a
+multi-step level meter, use the LED Meter Engine instead.)
+
+This tab has no Render button: the preview updates live as you change any
+control, and Export is available immediately.
+
+### Sidebar Controls
+
+**1. Lamp Shape and Size**
+- **Shape** — Circle, Rounded Rectangle, Rectangle, or Triangle.
+- **Width / Height** — Lamp size in pixels (the sheet adds room for the glow).
+
+**2. Color**
+- **Quick Color** — Cave Teal, Green, Red, Amber, Yellow, Blue, Purple,
+  Magenta, White, or Custom.
+- **Pick Any Color...** — Opens a color picker for any color.
+- **Hex field** — Type a value such as `#FF8800`; invalid entries are ignored.
+- **Off-State Brightness** — How dim the lamp looks when off (a darkened
+  version of the same hue).
+
+**3. Finish**
+- **Glass Highlight** — Adds a gloss highlight and soft shading.
+- **Dark Bezel Ring** and **bezel width** — A dark ring around the lamp.
+- **Glow When On**, **glow radius**, **glow intensity** — Halo around the lit lamp.
+
+### Export
+- **Export 2-Frame Sprite Sheet (.png)** — One vertical PNG: OFF on top, ON below.
+- **Export Off / On as Separate PNGs** — Saves `<name>_off.png` and
+  `<name>_on.png`.
+
+### Workspace
+Shows OFF and ON side by side, plus a scrub preview of the two frames.
+
+## 6. Button Latching Engine
 
 Generates a press-and-latch animation for an illuminated pushbutton, from a
 single "cap" graphic.
@@ -256,7 +293,7 @@ no separate Render button on this tab.
 
 ---
 
-## 6. Switch & Toggle Builder
+## 7. Switch & Toggle Builder
 
 Builds a two-state (or multi-frame) toggle/selector switch filmstrip, either
 from two separate state images or by slicing an existing filmstrip.
@@ -290,7 +327,7 @@ motion on an abstract lever graphic.
 
 ---
 
-## 7. Preamp Tube Engine
+## 8. Preamp Tube Engine
 
 Generates a glowing vacuum-tube filmstrip whose filament/plate glow responds
 to a chosen drive curve — for an animated "tube is working harder" indicator.
@@ -319,7 +356,7 @@ to a chosen drive curve — for an animated "tube is working harder" indicator.
 
 ---
 
-## 8. VU Meter Engine
+## 9. VU Meter Engine
 
 Generates an analog VU-style needle-meter filmstrip, sweeping a needle
 across a meter face image from a calibrated pivot point.
@@ -370,7 +407,7 @@ resolution regardless of zoom level.
 
 ---
 
-## 9. General Tips
+## 10. General Tips
 
 - **Nothing is exported until you click Export.** Rendering only updates
   the on-screen preview.
