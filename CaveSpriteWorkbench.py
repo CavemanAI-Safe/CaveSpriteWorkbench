@@ -22,7 +22,7 @@ import math
 import random
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageEnhance, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageEnhance, ImageFont, ImageChops
 
 from PySide6.QtCore import Qt, QRect, QRectF, QPointF, QTimeLine, Signal
 from PySide6.QtGui import (
@@ -825,6 +825,126 @@ def generate_led_meter_filmstrip(
 
 
 # =============================================================================
+# GENERATION LOGIC — LED INDICATOR (single on/off lamp, any color)
+# -----------------------------------------------------------------------------
+# A 2-frame filmstrip: frame 0 = OFF (no signal), frame 1 = ON (signal).
+# Drawn at 4x resolution from soft masks (no thick-stroke arcs — see the LED
+# Circle bevel fix) and downsampled once at the end for clean edges. The glow
+# halo is painted OUTSIDE the lamp body, so the canvas is padded to fit it and
+# it never gets clipped at the frame edge.
+# =============================================================================
+LED_INDICATOR_QUICK_COLORS = {
+    "Cave Teal": (37, 239, 203),
+    "Green": (30, 220, 70),
+    "Red": (255, 40, 50),
+    "Amber": (255, 170, 0),
+    "Yellow": (250, 230, 30),
+    "Blue": (50, 120, 255),
+    "Purple": (170, 90, 255),
+    "Magenta": (255, 40, 190),
+    "White": (245, 245, 255),
+}
+
+
+def _led_indicator_shape_mask(shape: str, size: tuple, box: tuple) -> Image.Image:
+    """Hi-res 'L' mask of one lamp body. box = (x0, y0, x1, y1) in mask pixels."""
+    mask = Image.new("L", size, 0)
+    d = ImageDraw.Draw(mask)
+    x0, y0, x1, y1 = box
+    if shape == "Circle":
+        d.ellipse([x0, y0, x1, y1], fill=255)
+    elif shape == "Rounded Rectangle":
+        d.rounded_rectangle([x0, y0, x1, y1], radius=min(x1 - x0, y1 - y0) * 0.28, fill=255)
+    elif shape == "Triangle":
+        d.polygon([((x0 + x1) / 2.0, y0), (x0, y1), (x1, y1)], fill=255)
+    else:  # Rectangle
+        d.rectangle([x0, y0, x1, y1], fill=255)
+    return mask
+
+
+def generate_led_indicator_filmstrip(
+    shape: str = "Circle", width: int = 24, height: int = 24,
+    color: tuple = (37, 239, 203), off_brightness: float = 0.15,
+    bevel: bool = True, glow: bool = True, glow_radius: int = 6, glow_intensity: float = 0.8,
+    bezel: bool = True, bezel_width: int = 1,
+):
+    """Returns (sheet, metrics, frames). `sheet` is a 2-frame vertical
+    filmstrip (frame 0 = off, frame 1 = on); `frames` is [off_img, on_img].
+    `color` is the lamp's lit color — any RGB works; the off state is the
+    same hue dimmed to `off_brightness` (0..1)."""
+    SS = 4
+    width, height = max(2, int(width)), max(2, int(height))
+    bezel_px = max(0, int(bezel_width)) if bezel else 0
+    glow_px = max(0, int(glow_radius)) if glow else 0
+    pad = bezel_px + glow_px * 2 + 3          # room for bezel + a glow tail that fades to 0
+    fw, fh = width + 2 * pad, height + 2 * pad
+    hi = (fw * SS, fh * SS)
+    box = (pad * SS, pad * SS, (pad + width) * SS - 1, (pad + height) * SS - 1)
+    r, g, b = [max(0, min(255, int(c))) for c in color]
+
+    body_mask = _led_indicator_shape_mask(shape, hi, box)
+    blank = Image.new("RGBA", hi, (0, 0, 0, 0))
+
+    def clip(layer: Image.Image) -> Image.Image:
+        return Image.composite(layer, blank, body_mask)
+
+    def blob(cx, cy, rx, ry, rgba, blur):
+        layer = Image.new("RGBA", hi, (0, 0, 0, 0))
+        ImageDraw.Draw(layer).ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=rgba)
+        return layer.filter(ImageFilter.GaussianBlur(blur)) if blur > 0 else layer
+
+    bx0, by0, bx1, by1 = box
+    cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+    rx, ry = (bx1 - bx0) / 2.0, (by1 - by0) / 2.0
+
+    def draw_frame(lit: bool) -> Image.Image:
+        frame = Image.new("RGBA", hi, (0, 0, 0, 0))
+
+        if lit and glow_px > 0 and glow_intensity > 0:
+            dil = glow_px * SS // 3 * 2 + 1
+            base = body_mask.filter(ImageFilter.MaxFilter(dil if dil % 2 else dil + 1))
+            wide = base.filter(ImageFilter.GaussianBlur(glow_px * SS * 0.9))
+            tight = base.filter(ImageFilter.GaussianBlur(glow_px * SS * 0.35))
+            k = max(0.0, min(1.0, glow_intensity))
+            a = Image.eval(wide, lambda v: int(v * 0.65 * k))
+            t = Image.eval(tight, lambda v: int(v * 0.55 * k))
+            alpha = ImageChops.add(a, t)
+            halo = Image.new("RGBA", hi, (r, g, b, 0))
+            halo.putalpha(alpha)
+            frame = Image.alpha_composite(frame, halo)
+
+        if bezel_px > 0:
+            grow = bezel_px * SS * 2 + 1
+            ring = body_mask.filter(ImageFilter.MaxFilter(grow))
+            ring_layer = Image.new("RGBA", hi, (12, 8, 25, 255))
+            ring_layer.putalpha(ring)
+            frame = Image.alpha_composite(frame, ring_layer)
+
+        scale = 1.0 if lit else max(0.0, min(1.0, off_brightness))
+        body = Image.new("RGBA", hi, (int(r * scale), int(g * scale), int(b * scale), 255))
+        body.putalpha(body_mask)
+        frame = Image.alpha_composite(frame, body)
+
+        if lit:
+            # hot center: the lens looks like it's actually emitting light
+            frame = Image.alpha_composite(frame, clip(blob(cx, cy, rx * 0.45, ry * 0.45, (255, 255, 255, 60), SS * 2.5)))
+        if bevel:
+            hi_a = 110 if lit else 40
+            sh_a = 30 if lit else 90   # a lit lamp emits light, so almost no self-shadow
+            frame = Image.alpha_composite(frame, clip(blob(cx - rx * 0.30, cy - ry * 0.32, rx * 0.5, ry * 0.42, (255, 255, 255, hi_a), SS * 1.2)))
+            frame = Image.alpha_composite(frame, clip(blob(cx + rx * 0.38, cy + ry * 0.45, rx * 0.6, ry * 0.5, (0, 0, 0, sh_a), SS * 1.5)))
+
+        return frame.resize((fw, fh), Image.Resampling.LANCZOS)
+
+    off_img, on_img = draw_frame(False), draw_frame(True)
+    sheet = Image.new("RGBA", (fw, fh * 2), (0, 0, 0, 0))
+    sheet.paste(off_img, (0, 0))
+    sheet.paste(on_img, (0, fh))
+    metrics = {"footprint": (fw, fh), "sheet_size": (fw, fh * 2), "total_frames": 2, "padding": pad}
+    return sheet, metrics, [off_img, on_img]
+
+
+# =============================================================================
 # GENERATION LOGIC — BUTTON LATCHING ENGINE  (CaveSpriteWB1, unchanged)
 # =============================================================================
 def create_radial_brushed_texture(size: int, intensity: int = 18) -> Image.Image:
@@ -1173,6 +1293,7 @@ class CaveSpriteWorkbench(QMainWindow):
         self._add_engine(*self._build_knob_engine())
         self._add_engine(*self._build_dial_scale_engine())
         self._add_engine(*self._build_led_engine())
+        self._add_engine(*self._build_led_indicator_engine())
         self._add_engine(*self._build_button_engine())
         self._add_engine(*self._build_switch_engine())
         self._add_engine(*self._build_tube_engine())
@@ -1419,7 +1540,7 @@ class CaveSpriteWorkbench(QMainWindow):
         c_layout.addWidget(g1)
 
         # 2. Sweep & Value Range
-        g2 = QGroupBox("2. Sweep & Value Range")
+        g2 = QGroupBox("2. Sweep && Value Range")
         g2_l = QFormLayout(g2)
         spin_dial_min_angle = QSpinBox(); spin_dial_min_angle.setRange(-360, 0); spin_dial_min_angle.setValue(-135)
         spin_dial_max_angle = QSpinBox(); spin_dial_max_angle.setRange(0, 360); spin_dial_max_angle.setValue(135)
@@ -1492,7 +1613,7 @@ class CaveSpriteWorkbench(QMainWindow):
         c_layout.addWidget(g5)
 
         # 6. Arc Track & Highlight Zone
-        g6 = QGroupBox("6. Arc Track & Highlight Zone")
+        g6 = QGroupBox("6. Arc Track && Highlight Zone")
         g6_l = QVBoxLayout(g6)
         chk_show_track = QCheckBox("Show Background Track"); chk_show_track.setChecked(True)
         g6_l.addWidget(chk_show_track)
@@ -1815,6 +1936,163 @@ class CaveSpriteWorkbench(QMainWindow):
         return ctrl, view, "LED Meter Engine"
 
     # -------------------------------------------------------------------
+    # ENGINE: LED INDICATOR (single on/off lamp, any color)
+    # -------------------------------------------------------------------
+    def _build_led_indicator_engine(self):
+        self.led_ind_color = (37, 239, 203)
+        self.led_ind_frames = None     # [off_img, on_img]
+        self.led_ind_sheet = None
+
+        ctrl = QWidget()
+        c_layout = QVBoxLayout(ctrl)
+
+        g1 = QGroupBox("1. Lamp Shape and Size")
+        g1_l = QFormLayout(g1)
+        combo_shape = QComboBox(); combo_shape.addItems(["Circle", "Rounded Rectangle", "Rectangle", "Triangle"])
+        spin_w = QSpinBox(); spin_w.setRange(4, 512); spin_w.setValue(24)
+        spin_h = QSpinBox(); spin_h.setRange(4, 512); spin_h.setValue(24)
+        g1_l.addRow("Shape:", combo_shape)
+        g1_l.addRow("Width (px):", spin_w)
+        g1_l.addRow("Height (px):", spin_h)
+        c_layout.addWidget(g1)
+
+        g2 = QGroupBox("2. Color")
+        g2_l = QVBoxLayout(g2)
+        combo_quick = QComboBox()
+        combo_quick.addItems(list(LED_INDICATOR_QUICK_COLORS.keys()) + ["Custom"])
+        combo_quick.setCurrentText("Cave Teal")
+        row = QHBoxLayout()
+        btn_color = QPushButton("Pick Any Color...")
+        edit_hex = QLineEdit("#25EFCB"); edit_hex.setMaxLength(7); edit_hex.setFixedWidth(90)
+        edit_hex.setToolTip("Type any hex color, e.g. #FF3366, then press Enter.")
+        row.addWidget(btn_color, 1); row.addWidget(edit_hex)
+        g2_l.addWidget(QLabel("Quick Colors:"))
+        g2_l.addWidget(combo_quick)
+        g2_l.addLayout(row)
+        spin_off = QSpinBox(); spin_off.setRange(0, 60); spin_off.setValue(15); spin_off.setSuffix(" %")
+        spin_off.setToolTip("How bright the OFF (no signal) state is, as a percentage of the ON color. 0% = fully black.")
+        off_form = QFormLayout()
+        off_form.addRow("Off-State Brightness:", spin_off)
+        g2_l.addLayout(off_form)
+        c_layout.addWidget(g2)
+
+        g3 = QGroupBox("3. Finish")
+        g3_l = QFormLayout(g3)
+        chk_bevel = QCheckBox("Glass Highlight"); chk_bevel.setChecked(True)
+        chk_bezel = QCheckBox("Dark Bezel Ring"); chk_bezel.setChecked(True)
+        spin_bezel = QSpinBox(); spin_bezel.setRange(1, 8); spin_bezel.setValue(1)
+        chk_glow = QCheckBox("Glow When On"); chk_glow.setChecked(True)
+        spin_glow = QSpinBox(); spin_glow.setRange(1, 30); spin_glow.setValue(6)
+        spin_glow_int = QSpinBox(); spin_glow_int.setRange(0, 100); spin_glow_int.setValue(80); spin_glow_int.setSuffix(" %")
+        g3_l.addRow(chk_bevel)
+        g3_l.addRow(chk_bezel)
+        g3_l.addRow("Bezel Width (px):", spin_bezel)
+        g3_l.addRow(chk_glow)
+        g3_l.addRow("Glow Radius (px):", spin_glow)
+        g3_l.addRow("Glow Intensity:", spin_glow_int)
+        c_layout.addWidget(g3)
+
+        btn_export = QPushButton("Export 2-Frame Sprite Sheet (.png)")
+        btn_export_sep = QPushButton("Export Off / On as Separate PNGs")
+        c_layout.addWidget(btn_export)
+        c_layout.addWidget(btn_export_sep)
+        c_layout.addStretch()
+
+        # ---- Workspace: live OFF | ON side by side + frame scrub -----------
+        view = QWidget()
+        v_layout = QVBoxLayout(view)
+        live_box = QGroupBox("Live Preview — OFF (no signal)  |  ON (signal)")
+        live_l = QHBoxLayout(live_box)
+        lbl_off = QLabel(); lbl_on = QLabel()
+        for lb in (lbl_off, lbl_on):
+            lb.setAlignment(Qt.AlignCenter)
+            lb.setMinimumHeight(200)
+            lb.setStyleSheet(SCRUB_PREVIEW_STYLE)
+            lb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+            live_l.addWidget(lb, 1)
+        v_layout.addWidget(live_box, 1)
+        scrub = SpriteScrubPreview("LED Indicator Frame Preview (frame 1 = OFF, frame 2 = ON)")
+        v_layout.addWidget(scrub, 1)
+
+        def set_color(rgb, from_hex=False, from_combo=False):
+            self.led_ind_color = tuple(int(c) for c in rgb)
+            r, g, b = self.led_ind_color
+            btn_color.setStyleSheet(f"background-color: rgb({r},{g},{b}); color: {'#000' if (r*299+g*587+b*114)/1000 > 140 else '#fff'};")
+            if not from_hex:
+                edit_hex.blockSignals(True); edit_hex.setText(f"#{r:02X}{g:02X}{b:02X}"); edit_hex.blockSignals(False)
+            if not from_combo:
+                combo_quick.blockSignals(True)
+                match = next((n for n, c in LED_INDICATOR_QUICK_COLORS.items() if c == self.led_ind_color), "Custom")
+                combo_quick.setCurrentText(match)
+                combo_quick.blockSignals(False)
+            update()
+
+        def pick_color():
+            c = QColorDialog.getColor(QColor(*self.led_ind_color), self, "LED Lit Color")
+            if c.isValid():
+                set_color((c.red(), c.green(), c.blue()))
+
+        def on_quick(name):
+            if name in LED_INDICATOR_QUICK_COLORS:
+                set_color(LED_INDICATOR_QUICK_COLORS[name], from_combo=True)
+
+        def on_hex():
+            c = QColor(edit_hex.text().strip())
+            if c.isValid():
+                set_color((c.red(), c.green(), c.blue()), from_hex=True)
+
+        def update():
+            sheet, metrics, frames = generate_led_indicator_filmstrip(
+                shape=combo_shape.currentText(), width=spin_w.value(), height=spin_h.value(),
+                color=self.led_ind_color, off_brightness=spin_off.value() / 100.0,
+                bevel=chk_bevel.isChecked(), glow=chk_glow.isChecked(), glow_radius=spin_glow.value(),
+                glow_intensity=spin_glow_int.value() / 100.0,
+                bezel=chk_bezel.isChecked(), bezel_width=spin_bezel.value(),
+            )
+            self.led_ind_sheet, self.led_ind_frames = sheet, frames
+            # size from the group box (not the labels) so a big sprite can't make the layout creep wider
+            box_w = max(160, (live_box.width() - 40) // 2)
+            for lb, img in ((lbl_off, frames[0]), (lbl_on, frames[1])):
+                pm = pillow_to_qpixmap(img)
+                s = max(1, min(box_w // img.width, 200 // img.height, 8))
+                lb.setPixmap(pm.scaled(img.width * s, img.height * s, Qt.KeepAspectRatio, Qt.FastTransformation))
+            fw, fh = metrics["footprint"]
+            scrub.set_sheet(sheet, fw, fh, 2)
+            scrub.slider.setValue(1)
+            btn_export.setEnabled(True); btn_export_sep.setEnabled(True)
+
+        def export_sheet():
+            if not self.led_ind_sheet:
+                return
+            path, _ = QFileDialog.getSaveFileName(self, "Save LED Indicator Sprite Sheet", "cavesprite_led_indicator.png", "PNG Files (*.png)")
+            if path:
+                self.led_ind_sheet.save(path, "PNG")
+
+        def export_separate():
+            if not self.led_ind_frames:
+                return
+            path, _ = QFileDialog.getSaveFileName(self, "Save LED Indicator (base name)", "cavesprite_led.png", "PNG Files (*.png)")
+            if path:
+                p = Path(path)
+                self.led_ind_frames[0].save(p.with_name(f"{p.stem}_off.png"), "PNG")
+                self.led_ind_frames[1].save(p.with_name(f"{p.stem}_on.png"), "PNG")
+                QMessageBox.information(self, "Exported", f"Saved {p.stem}_off.png and {p.stem}_on.png in {p.parent}")
+
+        btn_color.clicked.connect(pick_color)
+        combo_quick.currentTextChanged.connect(on_quick)
+        edit_hex.editingFinished.connect(on_hex)
+        for w_ in (spin_w, spin_h, spin_off, spin_bezel, spin_glow, spin_glow_int):
+            w_.valueChanged.connect(update)
+        combo_shape.currentIndexChanged.connect(update)
+        for c_ in (chk_bevel, chk_bezel, chk_glow):
+            c_.toggled.connect(update)
+        btn_export.clicked.connect(export_sheet)
+        btn_export_sep.clicked.connect(export_separate)
+
+        set_color(self.led_ind_color)
+        return ctrl, view, "LED Indicator Engine"
+
+    # -------------------------------------------------------------------
     # ENGINE 3: BUTTON LATCHING  (CaveSpriteWB1, unchanged logic)
     # -------------------------------------------------------------------
     def _build_button_engine(self):
@@ -2093,7 +2371,7 @@ class CaveSpriteWorkbench(QMainWindow):
         btn_export.clicked.connect(export)
         sld_pos.valueChanged.connect(lambda v: (setattr(canvas, 'pos', v / 100.0), canvas.update()))
 
-        return ctrl, view, "Switch & Toggle Builder"
+        return ctrl, view, "Switch && Toggle Builder"
 
     # -------------------------------------------------------------------
     # ENGINE 5: PREAMP TUBE  (CaveSpriteWB3, unchanged logic)
@@ -2106,7 +2384,7 @@ class CaveSpriteWorkbench(QMainWindow):
         ctrl = QWidget()
         c_layout = QVBoxLayout(ctrl)
 
-        g1 = QGroupBox("1. Tube Asset & Dimensions")
+        g1 = QGroupBox("1. Tube Asset && Dimensions")
         g1_l = QVBoxLayout(g1)
         btn_load_tube = QPushButton("Load Custom Tube Image (Optional)")
         lbl_tube = QLabel("Using Synthesized 12AX7 Glass Shell")
@@ -2119,7 +2397,7 @@ class CaveSpriteWorkbench(QMainWindow):
         g1_l.addWidget(btn_load_tube); g1_l.addWidget(lbl_tube); g1_l.addLayout(dims)
         c_layout.addWidget(g1)
 
-        g2 = QGroupBox("2. Gain & Filament Glow")
+        g2 = QGroupBox("2. Gain && Filament Glow")
         g2_l = QFormLayout(g2)
         spin_frames = QSpinBox(); spin_frames.setRange(2, 64); spin_frames.setValue(31)
         combo_curve = QComboBox(); combo_curve.addItems(["Linear Gain", "Logarithmic (Audio)", "Overdrive (Exponential)"])
@@ -2289,7 +2567,7 @@ class CaveSpriteWorkbench(QMainWindow):
         g1_l.addWidget(btn_needle_color)
         c_layout.addWidget(g1)
 
-        g2 = QGroupBox("2. Pivot & Needle Calibration")
+        g2 = QGroupBox("2. Pivot && Needle Calibration")
         g2_l = QFormLayout(g2)
         spn_px = QDoubleSpinBox(); spn_px.setRange(0, 100); spn_px.setValue(50.0)
         spn_py = QDoubleSpinBox(); spn_py.setRange(0, 100); spn_py.setValue(82.0)
@@ -2315,7 +2593,7 @@ class CaveSpriteWorkbench(QMainWindow):
         g2_l.addRow("Needle Orientation:", combo_orientation)
         c_layout.addWidget(g2)
 
-        g3 = QGroupBox("3. Sweep & Frame Parameters")
+        g3 = QGroupBox("3. Sweep && Frame Parameters")
         g3_l = QFormLayout(g3)
         spin_frames = QSpinBox(); spin_frames.setRange(4, 128); spin_frames.setValue(31)
         spn_min = QDoubleSpinBox(); spn_min.setRange(-180, 180); spn_min.setValue(-42.0)
